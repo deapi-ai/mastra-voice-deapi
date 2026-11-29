@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows
 - Synchronous transcription for voice agents: `listeningMode: 'sync'` in the constructor or `mode: 'sync'` per `listen()` call sends the clip to `POST /audio/transcriptions/sync` and returns the transcript from that response, with no job to poll. Fast transcription for short audio clips (the API sets the limits; use async for longer audio), default model `FluidSpeechPro`. The default stays `async`.
 - `transcribeSync(audio, options)`: synchronous transcription that also returns the detected language, duration, price and, with `includeTimestamps`, segment or word timestamps (`timestampLevel`). Accepts a stream or a `Buffer`/`Uint8Array`.
 - `transcribeSyncPrice({ durationSeconds } | { audio })`: price of a synchronous transcription, without transcribing.
+- `examples/voice-agent.ts` and a README section on a full voice loop with a deAPI chat model (`@deapi/ai-sdk-provider`): listen with fast transcription, answer with a Mastra `Agent`, speak the answer.
 - `DeapiError` (exported) with the HTTP `status` and the API validation `errors`. Synchronous transcription errors for accounts without access (404, or 422 on `model`) and for audio the API rejects as too long pass the API's message through and say to use `mode: 'async'`. Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`.
 
 ## [0.1.1] - 2026-11-18

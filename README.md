@@ -164,6 +164,42 @@ const voice = new CompositeVoice({
 const agent = new Agent({ id: 'assistant', name: 'Assistant', instructions: 'You are helpful.', model: 'openai/gpt-4o-mini', voice });
 ```
 
+### Voice agent with deAPI LLMs
+
+One deAPI key covers the whole voice loop: fast transcription of the spoken question, an answer from a deAPI chat model, and the spoken reply. Chat models (for example `seed-2.0-mini`, `qwen3.8-flash`, `deepseek-v4.1-flash`) are served by deAPI's OpenAI-compatible API and plug into a Mastra `Agent` through [`@deapi/ai-sdk-provider`](https://www.npmjs.com/package/@deapi/ai-sdk-provider):
+
+```bash
+npm install @deapi/mastra-voice @deapi/ai-sdk-provider @mastra/core
+```
+
+```typescript
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createDeAPI } from '@deapi/ai-sdk-provider';
+import { DeapiVoice } from '@deapi/mastra-voice';
+import { Agent } from '@mastra/core/agent';
+
+const deapi = createDeAPI(); // reads DEAPI_API_KEY
+const voice = new DeapiVoice({ listeningMode: 'sync', speaker: 'af_nova' });
+
+const agent = new Agent({
+  id: 'voice-assistant',
+  name: 'Voice assistant',
+  instructions: 'You are a voice assistant. Answer in English, in one or two short sentences, as plain spoken text without markdown.',
+  model: deapi('seed-2.0-mini'),
+  voice,
+});
+
+const question = await voice.listen(createReadStream('question.webm'), { filetype: 'webm' }); // 1. listen
+const answer = await agent.generate(question, {                                              // 2. think
+  modelSettings: { maxOutputTokens: 300 },
+  providerOptions: { deapi: { reasoningEffort: 'none' } }, // reasoning off: a faster, cheaper spoken answer
+});
+await pipeline(await voice.speak(answer.text), createWriteStream('answer.mp3'));             // 3. speak
+```
+
+The full script is in [`examples/voice-agent.ts`](examples/voice-agent.ts). It also prints the detected language from `transcribeSync()`. Run it from a clone with `npm install && npm run build && node examples/voice-agent.ts question.webm` (Node.js 22.18 or newer runs TypeScript directly; on older 22.x add `--experimental-strip-types`). `@deapi/ai-sdk-provider` 0.4 is built for AI SDK 7, which recent `@mastra/core` 1.x releases accept; the example is type-checked against the `@mastra/core` version in this repo's lockfile.
+
 ## Options
 
 ### Constructor
@@ -208,6 +244,7 @@ npm install
 npm test                          # unit tests (mocked)
 npm run test:coverage             # unit tests with coverage
 DEAPI_API_KEY=... npm test        # also runs the live round-trip test
+npm run typecheck:examples        # type-checks examples/ against src/
 npm run build
 ```
 

@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": { "@deapi/mastra-voice": ["./src/index.ts"] }
+  },
+  "include": ["examples"]
+}
