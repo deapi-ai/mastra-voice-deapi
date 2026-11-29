@@ -511,13 +511,6 @@ describe('DeapiVoice sync transcription', () => {
     expect(sentForm(fetchMock).has('ts_level')).toBe(false);
   });
 
-  it('rejects audio over 16 MiB before uploading', async () => {
-    const fetchMock = syncFetch();
-    const voice = voiceWith(fetchMock, { listeningMode: 'sync' });
-    await expect(voice.listen(Readable.from([Buffer.alloc(16 * 1024 * 1024 + 1)]))).rejects.toThrow(/up to 60 s and 16 MiB.*mode: 'async'/);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it('explains a 404 (no access) with a hint to switch to async', async () => {
     const fetchMock = syncFetch(jsonResponse({ message: 'Not Found' }, 404));
     const error = await voiceWith(fetchMock, { listeningMode: 'sync' })
@@ -548,7 +541,7 @@ describe('DeapiVoice sync transcription', () => {
     const tooLong = 'The audio is 66.0 s long; synchronous transcription takes up to 60 s.';
     const fetchMock = syncFetch(jsonResponse({ message: tooLong, errors: { source_file: [tooLong] } }, 422));
     await expect(voiceWith(fetchMock, { listeningMode: 'sync' }).listen(Readable.from(['a']))).rejects.toThrow(
-      /takes clips up to 60 s and 16 MiB: The audio is 66\.0 s long.*mode: 'async'/,
+      /short audio clips\): The audio is 66\.0 s long; synchronous transcription takes up to 60 s\. For longer audio, use listen\(\) with mode: 'async'/,
     );
   });
 

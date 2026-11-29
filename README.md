@@ -91,7 +91,7 @@ const defaultVoice = new DeapiVoice();
 const note = await defaultVoice.listen(createReadStream('note.m4a'), { mode: 'sync', filetype: 'm4a' });
 ```
 
-Sync takes clips up to **60 seconds** and **16 MiB** (AAC, MP3, MP4/M4A, OGG, WAV, WebM, FLAC, so browser recordings work). Use the default async mode for longer audio.
+Sync is fast transcription for **short audio clips**: currently up to 60 seconds and 16 MiB (see the [deAPI docs](https://docs.deapi.ai) for the current limits). It takes AAC, MP3, MP4/M4A, OGG, WAV, WebM and FLAC, so browser recordings work. Use the default async mode for longer audio.
 
 `listen()` returns only the text, as every Mastra voice provider does. For the detected language, duration, price and timestamps call `transcribeSync()`, which accepts a stream or a `Buffer`/`Uint8Array`:
 
@@ -104,7 +104,7 @@ const result = await voice.transcribeSync(audioBuffer, { filetype: 'wav', includ
 // }
 ```
 
-Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`. In that case, and for audio over 60 seconds, the call throws a `DeapiError` (with `status` and the API's `errors`) that says to use `mode: 'async'`:
+Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`. In that case, and for audio over the sync limit, the call throws a `DeapiError` (with `status` and the API's `errors`) that says to use `mode: 'async'`:
 
 ```typescript
 import { DeapiError } from '@deapi/mastra-voice';
@@ -167,7 +167,7 @@ const agent = new Agent({ id: 'assistant', name: 'Assistant', instructions: 'You
 | `speechModel.apiKey` | `DEAPI_API_KEY` | API key for speech |
 | `listeningModel.name` | `WhisperLargeV3Ct2` (async), `FluidSpeechPro` (sync) | Transcription model for `listeningMode` |
 | `listeningModel.apiKey` | `DEAPI_API_KEY` | API key for transcription |
-| `listeningMode` | `async` | `async` (job, any length) or `sync` (one request, clips up to 60 s) |
+| `listeningMode` | `async` | `async` (job, any length) or `sync` (one request, fast transcription for short audio clips) |
 | `speaker` | model default (`af_alloy` for Kokoro) | Default voice ID for the configured speech model |
 | `instructions` | none | Voice description (Qwen3 VoiceDesign, required there) or style instruction (Qwen3 CustomVoice) |
 | `pollIntervalMs` | `1000` | How often to check job status |

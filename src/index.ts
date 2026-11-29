@@ -6,9 +6,6 @@ const DEFAULT_BASE_URL = 'https://api.deapi.ai/api/v2';
 const DEFAULT_SPEECH_MODEL = 'Kokoro';
 const DEFAULT_LISTENING_MODEL = 'WhisperLargeV3Ct2';
 const DEFAULT_SYNC_LISTENING_MODEL = 'FluidSpeechPro';
-/** Synchronous transcription takes clips up to 60 seconds and 16 MiB. */
-const SYNC_MAX_BYTES = 16 * 1024 * 1024;
-const SYNC_LIMITS = 'up to 60 s and 16 MiB';
 const ASYNC_HINT = "Use listen() with mode: 'async' (the default) instead.";
 /** Built-in defaults for the default model, so Kokoro works without a catalog lookup. */
 const KOKORO_DEFAULTS = { voice: 'af_alloy', lang: 'en-us' } as const;
@@ -32,7 +29,8 @@ export type DeapiListeningModel = 'WhisperLargeV3Ct2' | 'FluidSpeechPro' | (stri
 
 /**
  * How `listen()` transcribes. `async` (default) submits a job and polls it, for audio of any length.
- * `sync` gets the transcript in the same HTTP response, for clips up to 60 seconds.
+ * `sync` is fast transcription for short audio clips: the transcript comes back in the same HTTP response.
+ * Use `async` for longer audio.
  */
 export type DeapiListeningMode = 'async' | 'sync';
 
@@ -51,8 +49,9 @@ export interface DeapiVoiceConfig {
   speechModel?: DeapiModelConfig<DeapiSpeechModel>;
   listeningModel?: DeapiModelConfig<DeapiListeningModel>;
   /**
-   * How `listen()` transcribes: `async` (default) or `sync`. Sync suits voice agents (short utterances, text needed
-   * right away) and uses `FluidSpeechPro` unless `listeningModel.name` is set. Synchronous transcription is in limited
+   * How `listen()` transcribes: `async` (default) or `sync`. Sync is fast transcription for short audio clips, suited to
+   * voice agents (utterances, commands, voice notes); longer audio needs `async`. Sync uses `FluidSpeechPro` unless
+   * `listeningModel.name` is set. Synchronous transcription is in limited
    * availability; accounts without access get a 404 or a 422 on `model`.
    */
   listeningMode?: DeapiListeningMode;
@@ -258,7 +257,7 @@ function syncError(error: unknown, modelSlug: string): unknown {
   const fileError = firstError(error.errors, 'source_file');
   if (fileError) {
     return rewrap(
-      `deAPI rejected the audio for synchronous transcription, which takes clips ${SYNC_LIMITS}: ${fileError} For longer audio, use listen() with mode: 'async' (the default).`,
+      `deAPI rejected the audio for synchronous transcription (fast transcription for short audio clips): ${fileError} For longer audio, use listen() with mode: 'async' (the default).`,
     );
   }
   return error;
@@ -441,7 +440,7 @@ export class DeapiVoice extends MastraVoice {
 
   /**
    * Transcribes audio and returns the text. By default (`async` mode) it submits a job and polls it. In `sync` mode
-   * (constructor `listeningMode` or per call `mode`) it uses `transcribeSync()`, for clips up to 60 seconds.
+   * (constructor `listeningMode` or per call `mode`) it uses `transcribeSync()`, fast transcription for short audio clips.
    */
   async listen(audioStream: NodeJS.ReadableStream, options?: DeapiListenOptions): Promise<string> {
     const { mode, timestampLevel, ...listenOptions } = options ?? {};
@@ -471,7 +470,7 @@ export class DeapiVoice extends MastraVoice {
   }
 
   /**
-   * Transcribes a short clip (up to 60 seconds and 16 MiB) synchronously: the transcript comes back in the same
+   * Fast transcription for short audio clips: the transcript comes back in the same
    * HTTP response, with no job to poll. Returns the text with the detected language, the duration, the price and,
    * with `includeTimestamps`, segment or word timestamps. `listen()` in sync mode returns only the text.
    *
@@ -483,11 +482,6 @@ export class DeapiVoice extends MastraVoice {
     options?: DeapiTranscribeSyncOptions,
   ): Promise<DeapiSyncTranscription> {
     const buffer = audio instanceof Uint8Array ? audio : await this.streamToBuffer(audio);
-    if (buffer.length > SYNC_MAX_BYTES) {
-      throw new Error(
-        `The audio is ${(buffer.length / 1024 / 1024).toFixed(1)} MiB; synchronous transcription takes clips ${SYNC_LIMITS}. ${ASYNC_HINT}`,
-      );
-    }
     const { filetype, model, includeTimestamps, timestampLevel, ...rest } = options ?? {};
     const modelSlug = String(model ?? this.listeningModelFor('sync'));
 
