@@ -1,7 +1,7 @@
 {
   "name": "@deapi/mastra-voice",
   "version": "0.1.1",
-  "description": "deAPI voice provider for Mastra: text-to-speech (Kokoro, Chatterbox, Qwen3 TTS) and speech-to-text (Whisper Large V3)",
+  "description": "deAPI voice provider for Mastra: text-to-speech (Kokoro, Chatterbox, Qwen3 TTS) and speech-to-text (Whisper Large V3, plus fast transcription for short audio clips)",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -37,6 +37,9 @@
     "deapi",
     "kokoro",
     "whisper",
+    "transcription",
+    "fast-transcription",
+    "voice-agent",
     "ai"
   ],
   "license": "MIT",

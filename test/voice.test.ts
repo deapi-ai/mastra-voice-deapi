@@ -558,6 +558,31 @@ describe('DeapiVoice sync transcription', () => {
     await expect(voiceWith(network as never).transcribeSync(Buffer.from('a'))).rejects.toThrow('fetch failed');
   });
 
+  it('transcribeSyncPrice sends the duration or the audio and returns the price', async () => {
+    const byDuration = syncFetch(jsonResponse({ data: { price: 0.024 } }));
+    expect(await voiceWith(byDuration).transcribeSyncPrice({ durationSeconds: 12.5 })).toEqual({ price: 0.024 });
+    expect(byDuration.mock.calls[0][0]).toBe('https://api.deapi.ai/api/v2/audio/transcriptions/sync/price');
+    expect(sentForm(byDuration).get('model')).toBe('FluidSpeechPro');
+    expect(sentForm(byDuration).get('duration_seconds')).toBe('12.5');
+    expect(sentForm(byDuration).has('source_file')).toBe(false);
+
+    const byAudio = syncFetch(jsonResponse({ data: { price: 0.002 } }));
+    await voiceWith(byAudio).transcribeSyncPrice({ audio: Readable.from(['fake-audio']), filetype: 'wav', model: 'OtherSyncModel' });
+    const form = sentForm(byAudio);
+    expect(form.get('model')).toBe('OtherSyncModel');
+    expect((form.get('source_file') as File).name).toBe('audio.wav');
+    expect(form.has('duration_seconds')).toBe(false);
+  });
+
+  it('transcribeSyncPrice passes API errors through and fails without a price', async () => {
+    const tooLong = 'The duration seconds field must not be greater than the limit.';
+    const rejected = syncFetch(jsonResponse({ message: tooLong, errors: { duration_seconds: [tooLong] } }, 422));
+    await expect(voiceWith(rejected).transcribeSyncPrice({ durationSeconds: 600 })).rejects.toThrow(`422: ${tooLong}`);
+
+    const noPrice = syncFetch(jsonResponse({ data: {} }));
+    await expect(voiceWith(noPrice).transcribeSyncPrice({ audio: Buffer.from('a') })).rejects.toThrow(/returned no price/);
+  });
+
   it('fails on a response without a transcript and on an unknown mode', async () => {
     const empty = syncFetch(jsonResponse({ data: {} }));
     await expect(voiceWith(empty).transcribeSync(Buffer.from('a'))).rejects.toThrow(/returned no transcript/);

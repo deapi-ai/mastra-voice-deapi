@@ -128,6 +128,11 @@ export interface DeapiTranscribeSyncOptions {
   [key: string]: unknown;
 }
 
+/** Input of `transcribeSyncPrice()`: the audio length in seconds, or the audio itself. */
+export type DeapiTranscribeSyncPriceInput =
+  | { durationSeconds: number; model?: DeapiListeningModel }
+  | { audio: NodeJS.ReadableStream | Uint8Array; filetype?: string; model?: DeapiListeningModel };
+
 export interface DeapiTranscriptWord {
   word: string;
   start: number;
@@ -520,6 +525,30 @@ export class DeapiVoice extends MastraVoice {
     if (data.ts_level === 'segment' || data.ts_level === 'word') result.timestampLevel = data.ts_level;
     if (Array.isArray(data.segments)) result.segments = data.segments as DeapiTranscriptSegment[];
     return result;
+  }
+
+  /**
+   * Price in USD of a synchronous transcription, from the audio length or the audio itself. Free, nothing is
+   * transcribed. Audio the synchronous endpoint does not take (too long) is rejected with the API's 422 message.
+   */
+  async transcribeSyncPrice(input: DeapiTranscribeSyncPriceInput): Promise<{ price: number }> {
+    const form = new FormData();
+    form.append('model', String(input.model ?? this.listeningModelFor('sync')));
+    if ('audio' in input) {
+      const audio = input.audio instanceof Uint8Array ? input.audio : await this.streamToBuffer(input.audio);
+      form.append('source_file', new Blob([new Uint8Array(audio)]), `audio.${input.filetype ?? 'mp3'}`);
+    } else {
+      form.append('duration_seconds', String(input.durationSeconds));
+    }
+    const body = await this.request<{ data?: { price?: unknown } }>(this.listeningApiKey, '/audio/transcriptions/sync/price', {
+      method: 'POST',
+      body: form,
+    });
+    const price = numberOrUndefined(body.data?.price);
+    if (price === undefined) {
+      throw new Error('deAPI synchronous transcription price request returned no price.');
+    }
+    return { price };
   }
 
   /** The constructor's listening model belongs to the constructor's listening mode; the other mode uses its own default. */

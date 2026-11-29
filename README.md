@@ -104,6 +104,13 @@ const result = await voice.transcribeSync(audioBuffer, { filetype: 'wav', includ
 // }
 ```
 
+To check the price before transcribing (free, nothing is transcribed), pass the length in seconds or the audio itself:
+
+```typescript
+const { price } = await voice.transcribeSyncPrice({ durationSeconds: 12 });
+const { price: clipPrice } = await voice.transcribeSyncPrice({ audio: audioBuffer, filetype: 'wav' });
+```
+
 Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`. In that case, and for audio over the sync limit, the call throws a `DeapiError` (with `status` and the API's `errors`) that says to use `mode: 'async'`:
 
 ```typescript
@@ -185,6 +192,10 @@ const agent = new Agent({ id: 'assistant', name: 'Assistant', instructions: 'You
 ### `transcribeSync(audio, options)`
 
 `filetype` (default `mp3`), `model` (default `FluidSpeechPro`, or `listeningModel.name` when `listeningMode` is `sync`), `includeTimestamps` (default `false`), `timestampLevel` (`segment` by default, or `word`). Returns `{ text, language, duration, price, requestId, timestampLevel?, segments? }`. Any other field is passed to `POST /audio/transcriptions/sync`.
+
+### `transcribeSyncPrice(input)`
+
+`{ durationSeconds }` or `{ audio, filetype? }`, plus optional `model`. Returns `{ price }` in USD from `POST /audio/transcriptions/sync/price`. A length the synchronous endpoint does not take is rejected with the API's 422 message.
 
 ## How it works
 
