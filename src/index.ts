@@ -51,8 +51,7 @@ export interface DeapiVoiceConfig {
   /**
    * How `listen()` transcribes: `async` (default) or `sync`. Sync is fast transcription for short audio clips, suited to
    * voice agents (utterances, commands, voice notes); longer audio needs `async`. Sync uses `FluidSpeechPro` unless
-   * `listeningModel.name` is set. Synchronous transcription is in limited
-   * availability; accounts without access get a 404 or a 422 on `model`.
+   * `listeningModel.name` is set.
    */
   listeningMode?: DeapiListeningMode;
   /**
@@ -252,12 +251,12 @@ function syncError(error: unknown, modelSlug: string): unknown {
   if (!(error instanceof DeapiError)) return error;
   const rewrap = (message: string) => new DeapiError(message, error.status, error.errors, { cause: error });
   if (error.status === 404) {
-    return rewrap(`Synchronous transcription is not available for this account (404). ${ASYNC_HINT}`);
+    return rewrap(`Synchronous transcription is not available for this request (HTTP 404). ${ASYNC_HINT}`);
   }
   if (error.status !== 422) return error;
   const modelError = firstError(error.errors, 'model');
   if (modelError) {
-    return rewrap(`Synchronous transcription with model "${modelSlug}" is not available for this account: ${modelError} ${ASYNC_HINT}`);
+    return rewrap(`Synchronous transcription with model "${modelSlug}" is not available for this request (HTTP 422 on \`model\`): ${modelError} ${ASYNC_HINT}`);
   }
   const fileError = firstError(error.errors, 'source_file');
   if (fileError) {
@@ -479,8 +478,8 @@ export class DeapiVoice extends MastraVoice {
    * HTTP response, with no job to poll. Returns the text with the detected language, the duration, the price and,
    * with `includeTimestamps`, segment or word timestamps. `listen()` in sync mode returns only the text.
    *
-   * Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`.
-   * Use the default async `listen()` for longer audio or without access.
+   * A 404, or a 422 on `model`, means synchronous transcription is not available for the request: use the default
+   * async `listen()` then, and for longer audio.
    */
   async transcribeSync(
     audio: NodeJS.ReadableStream | Uint8Array,

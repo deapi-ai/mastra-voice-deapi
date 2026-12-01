@@ -4,15 +4,15 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-01
 
 ### Added
 
 - Synchronous transcription for voice agents: `listeningMode: 'sync'` in the constructor or `mode: 'sync'` per `listen()` call sends the clip to `POST /audio/transcriptions/sync` and returns the transcript from that response, with no job to poll. Fast transcription for short audio clips (the API sets the limits; use async for longer audio), default model `FluidSpeechPro`. The default stays `async`.
 - `transcribeSync(audio, options)`: synchronous transcription that also returns the detected language, duration, price and, with `includeTimestamps`, segment or word timestamps (`timestampLevel`). Accepts a stream or a `Buffer`/`Uint8Array`.
 - `transcribeSyncPrice({ durationSeconds } | { audio })`: price of a synchronous transcription, without transcribing.
+- `DeapiError` (exported) with the HTTP `status` and the API validation `errors`. When synchronous transcription is not available for a request (404, or 422 on `model`) or the API rejects the audio as too long, the error passes the API's message through and says to use `mode: 'async'`.
 - `examples/voice-agent.ts` and a README section on a full voice loop with a deAPI chat model (`@deapi/ai-sdk-provider`): listen with fast transcription, answer with a Mastra `Agent`, speak the answer.
-- `DeapiError` (exported) with the HTTP `status` and the API validation `errors`. Synchronous transcription errors for accounts without access (404, or 422 on `model`) and for audio the API rejects as too long pass the API's message through and say to use `mode: 'async'`. Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`.
 
 ## [0.1.1] - 2026-11-18
 
@@ -37,5 +37,6 @@ First release.
 - Works as an agent `voice` and inside `CompositeVoice` (input, output or both).
 - Requires Node.js 22.13 or newer and `@mastra/core` 1.1 or newer (1.x).
 
+[0.2.0]: https://github.com/deapi-ai/mastra-voice-deapi/releases/tag/v0.2.0
 [0.1.1]: https://github.com/deapi-ai/mastra-voice-deapi/releases/tag/v0.1.1
 [0.1.0]: https://github.com/deapi-ai/mastra-voice-deapi/releases/tag/v0.1.0

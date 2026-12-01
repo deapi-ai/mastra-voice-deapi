@@ -111,7 +111,7 @@ const { price } = await voice.transcribeSyncPrice({ durationSeconds: 12 });
 const { price: clipPrice } = await voice.transcribeSyncPrice({ audio: audioBuffer, filetype: 'wav' });
 ```
 
-Synchronous transcription is in limited availability; accounts without access get a 404 or a 422 on `model`. In that case, and for audio over the sync limit, the call throws a `DeapiError` (with `status` and the API's `errors`) that says to use `mode: 'async'`:
+If synchronous transcription is not available for a request (a 404, or a 422 on `model`) or the audio is over the sync limit, the call throws a `DeapiError` (with `status` and the API's `errors`) that says to use `mode: 'async'`:
 
 ```typescript
 import { DeapiError } from '@deapi/mastra-voice';

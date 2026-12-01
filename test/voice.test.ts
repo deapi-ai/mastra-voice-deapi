@@ -511,18 +511,18 @@ describe('DeapiVoice sync transcription', () => {
     expect(sentForm(fetchMock).has('ts_level')).toBe(false);
   });
 
-  it('explains a 404 (no access) with a hint to switch to async', async () => {
+  it('explains a 404 with a hint to switch to async', async () => {
     const fetchMock = syncFetch(jsonResponse({ message: 'Not Found' }, 404));
     const error = await voiceWith(fetchMock, { listeningMode: 'sync' })
       .listen(Readable.from(['a']))
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(DeapiError);
     expect((error as DeapiError).status).toBe(404);
-    expect((error as Error).message).toMatch(/not available for this account \(404\).*mode: 'async'/);
+    expect((error as Error).message).toMatch(/not available for this request \(HTTP 404\).*mode: 'async'/);
     expect((error as Error).cause).toBeInstanceOf(DeapiError);
   });
 
-  it('explains a 422 on model (no access) with a hint to switch to async', async () => {
+  it('explains a 422 on model with a hint to switch to async', async () => {
     const fetchMock = syncFetch(
       jsonResponse(
         { message: 'This model is not available on your plan.', errors: { model: ['This model is not available on your plan.'] } },
@@ -534,7 +534,7 @@ describe('DeapiVoice sync transcription', () => {
       .catch((e: unknown) => e)) as DeapiError;
     expect(error.status).toBe(422);
     expect(error.errors).toEqual({ model: ['This model is not available on your plan.'] });
-    expect(error.message).toMatch(/model "FluidSpeechPro" is not available for this account: This model is not available on your plan\..*mode: 'async'/);
+    expect(error.message).toMatch(/model "FluidSpeechPro" is not available for this request \(HTTP 422 on `model`\): This model is not available on your plan\..*mode: 'async'/);
   });
 
   it('explains audio that is too long with a hint to use async', async () => {
