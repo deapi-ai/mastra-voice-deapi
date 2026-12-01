@@ -91,7 +91,7 @@ const defaultVoice = new DeapiVoice();
 const note = await defaultVoice.listen(createReadStream('note.m4a'), { mode: 'sync', filetype: 'm4a' });
 ```
 
-Sync is fast transcription for **short audio clips**: currently up to 60 seconds and 16 MiB (see the [deAPI docs](https://docs.deapi.ai) for the current limits). It takes AAC, MP3, MP4/M4A, OGG, WAV, WebM and FLAC, so browser recordings work. Use the default async mode for longer audio.
+Sync is fast transcription for **short audio clips**: the current length and size limits are in the [deAPI docs](https://docs.deapi.ai), and a clip over them gets the API's message with a hint to use async. It takes AAC, MP3, MP4/M4A, OGG, WAV, WebM and FLAC, so browser recordings work. Use the default async mode for longer audio.
 
 `listen()` returns only the text, as every Mastra voice provider does. For the detected language, duration, price and timestamps call `transcribeSync()`, which accepts a stream or a `Buffer`/`Uint8Array`:
 
