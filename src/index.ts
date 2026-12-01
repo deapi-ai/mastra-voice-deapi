@@ -5,6 +5,8 @@ import { MastraVoice } from '@mastra/core/voice';
 const DEFAULT_BASE_URL = 'https://api.deapi.ai/api/v2';
 const DEFAULT_SPEECH_MODEL = 'Kokoro';
 const DEFAULT_LISTENING_MODEL = 'WhisperLargeV3Ct2';
+const DEFAULT_SYNC_LISTENING_MODEL = 'FluidSpeechPro';
+const ASYNC_HINT = "Use listen() with mode: 'async' (the default) instead.";
 /** Built-in defaults for the default model, so Kokoro works without a catalog lookup. */
 const KOKORO_DEFAULTS = { voice: 'af_alloy', lang: 'en-us' } as const;
 const DEFAULT_FORMAT = 'mp3';
@@ -22,8 +24,18 @@ export type DeapiSpeechModel =
   | 'Qwen3_TTS_12Hz_1_7B_VoiceDesign'
   | (string & {});
 
-/** Speech-to-text models available on deAPI. */
-export type DeapiListeningModel = 'WhisperLargeV3Ct2' | (string & {});
+/** Speech-to-text models available on deAPI. `FluidSpeechPro` is the synchronous transcription model. */
+export type DeapiListeningModel = 'WhisperLargeV3Ct2' | 'FluidSpeechPro' | (string & {});
+
+/**
+ * How `listen()` transcribes. `async` (default) submits a job and polls it, for audio of any length.
+ * `sync` is fast transcription for short audio clips: the transcript comes back in the same HTTP response.
+ * Use `async` for longer audio.
+ */
+export type DeapiListeningMode = 'async' | 'sync';
+
+/** Timestamp detail of a synchronous transcription. */
+export type DeapiTimestampLevel = 'segment' | 'word';
 
 /** TTS mode. `custom_voice` uses a preset voice, `voice_design` creates a voice from a text description. */
 export type DeapiSpeechMode = 'custom_voice' | 'voice_design' | (string & {});
@@ -36,6 +48,12 @@ export interface DeapiModelConfig<TModel extends string = string> {
 export interface DeapiVoiceConfig {
   speechModel?: DeapiModelConfig<DeapiSpeechModel>;
   listeningModel?: DeapiModelConfig<DeapiListeningModel>;
+  /**
+   * How `listen()` transcribes: `async` (default) or `sync`. Sync is fast transcription for short audio clips, suited to
+   * voice agents (utterances, commands, voice notes); longer audio needs `async`. Sync uses `FluidSpeechPro` unless
+   * `listeningModel.name` is set.
+   */
+  listeningMode?: DeapiListeningMode;
   /**
    * Default voice ID for the speech model, for example `af_alloy` or `bm_george` (Kokoro) or `Vivian` (Qwen3 CustomVoice).
    * Defaults to the model's default voice from the deAPI model catalog (`af_alloy` for Kokoro).
@@ -88,7 +106,73 @@ export interface DeapiListenOptions {
   includeTimestamps?: boolean;
   /** Override the listening model for this call. */
   model?: DeapiListeningModel;
+  /** Override the listening mode (`async` or `sync`) for this call. */
+  mode?: DeapiListeningMode;
+  /** `segment` (default) or `word` timestamps. Sync mode only, used with `includeTimestamps: true`. */
+  timestampLevel?: DeapiTimestampLevel;
+  /** Extra request fields passed straight to the transcription endpoint. */
   [key: string]: unknown;
+}
+
+export interface DeapiTranscribeSyncOptions {
+  /** File extension of the input audio, used for the upload file name. Defaults to `mp3`. */
+  filetype?: string;
+  /** Synchronous transcription model. Defaults to `listeningModel.name` in sync mode, otherwise `FluidSpeechPro`. */
+  model?: DeapiListeningModel;
+  /** Return timestamps in `segments`. Defaults to false. */
+  includeTimestamps?: boolean;
+  /** `segment` (default) or `word` timestamps. Used only with `includeTimestamps: true`. */
+  timestampLevel?: DeapiTimestampLevel;
+  /** Extra request fields passed straight to `POST /audio/transcriptions/sync`. */
+  [key: string]: unknown;
+}
+
+/** Input of `transcribeSyncPrice()`: the audio length in seconds, or the audio itself. */
+export type DeapiTranscribeSyncPriceInput =
+  | { durationSeconds: number; model?: DeapiListeningModel }
+  | { audio: NodeJS.ReadableStream | Uint8Array; filetype?: string; model?: DeapiListeningModel };
+
+export interface DeapiTranscriptWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
+export interface DeapiTranscriptSegment {
+  start: number;
+  end: number;
+  text: string;
+  /** Present with `timestampLevel: 'word'`. Words keep their punctuation. */
+  words?: DeapiTranscriptWord[];
+}
+
+/** Result of `transcribeSync()`. */
+export interface DeapiSyncTranscription {
+  text: string;
+  /** Detected language code, for example `en` or `pl`. */
+  language?: string;
+  /** Audio length in seconds (the billing unit). */
+  duration?: number;
+  /** Price charged, in USD. */
+  price?: number;
+  requestId?: string;
+  /** Present with `includeTimestamps: true`. */
+  timestampLevel?: DeapiTimestampLevel;
+  /** Present with `includeTimestamps: true`. */
+  segments?: DeapiTranscriptSegment[];
+}
+
+/** An error response from the deAPI HTTP API. `errors` holds the validation errors of a 422 response, by field. */
+export class DeapiError extends Error {
+  readonly status: number;
+  readonly errors?: Record<string, string[]>;
+
+  constructor(message: string, status: number, errors?: Record<string, string[]>, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'DeapiError';
+    this.status = status;
+    this.errors = errors;
+  }
 }
 
 export interface DeapiSpeaker {
@@ -114,6 +198,18 @@ interface DeapiModel {
     defaults?: Record<string, unknown> | null;
     features?: Record<string, unknown> | null;
   } | null;
+}
+
+interface DeapiSyncTranscriptionResponse {
+  data?: {
+    request_id?: unknown;
+    transcription?: unknown;
+    duration?: unknown;
+    language?: unknown;
+    price?: unknown;
+    ts_level?: unknown;
+    segments?: unknown;
+  };
 }
 
 interface DeapiModelPage {
@@ -145,6 +241,37 @@ function numberOrUndefined(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
+function firstError(errors: Record<string, string[]> | undefined, field: string): string | undefined {
+  const value = errors?.[field];
+  return Array.isArray(value) ? stringOrUndefined(value[0]) : stringOrUndefined(value);
+}
+
+/** Rewrites the synchronous transcription errors that mean "use async transcription instead". */
+function syncError(error: unknown, modelSlug: string): unknown {
+  if (!(error instanceof DeapiError)) return error;
+  const rewrap = (message: string) => new DeapiError(message, error.status, error.errors, { cause: error });
+  if (error.status === 404) {
+    return rewrap(`Synchronous transcription is not available for this request (HTTP 404). ${ASYNC_HINT}`);
+  }
+  if (error.status !== 422) return error;
+  const modelError = firstError(error.errors, 'model');
+  if (modelError) {
+    return rewrap(`Synchronous transcription with model "${modelSlug}" is not available for this request (HTTP 422 on \`model\`): ${modelError} ${ASYNC_HINT}`);
+  }
+  const fileError = firstError(error.errors, 'source_file');
+  if (fileError) {
+    return rewrap(
+      `deAPI rejected the audio for synchronous transcription (fast transcription for short audio clips): ${fileError} For longer audio, use listen() with mode: 'async' (the default).`,
+    );
+  }
+  return error;
+}
+
+function checkListeningMode(mode: unknown): DeapiListeningMode {
+  if (mode === 'async' || mode === 'sync') return mode;
+  throw new Error(`Unknown listening mode "${String(mode)}". Use 'async' or 'sync'.`);
+}
+
 /**
  * deAPI voice provider for Mastra: text-to-speech (Kokoro, Chatterbox, Qwen3 TTS)
  * and speech-to-text (Whisper Large V3, CTranslate2) on open-source models.
@@ -161,11 +288,13 @@ export class DeapiVoice extends MastraVoice {
   /** Speaker passed to the constructor. It applies only to the configured speech model. */
   private readonly configuredSpeaker?: string;
   private readonly instructions?: string;
+  private readonly listeningMode: DeapiListeningMode;
   private modelCache?: { at: number; models: Promise<DeapiModel[]> };
 
   constructor({
     speechModel,
     listeningModel,
+    listeningMode,
     speaker,
     instructions,
     baseUrl,
@@ -175,6 +304,7 @@ export class DeapiVoice extends MastraVoice {
   }: DeapiVoiceConfig = {}) {
     const defaultApiKey = process.env.DEAPI_API_KEY;
     const speechModelName = speechModel?.name ?? DEFAULT_SPEECH_MODEL;
+    const mode = checkListeningMode(listeningMode ?? 'async');
 
     super({
       speechModel: {
@@ -182,7 +312,7 @@ export class DeapiVoice extends MastraVoice {
         apiKey: speechModel?.apiKey ?? defaultApiKey,
       },
       listeningModel: {
-        name: listeningModel?.name ?? DEFAULT_LISTENING_MODEL,
+        name: listeningModel?.name ?? (mode === 'sync' ? DEFAULT_SYNC_LISTENING_MODEL : DEFAULT_LISTENING_MODEL),
         apiKey: listeningModel?.apiKey ?? defaultApiKey,
       },
       speaker: speaker ?? (speechModelName === DEFAULT_SPEECH_MODEL ? KOKORO_DEFAULTS.voice : undefined),
@@ -201,6 +331,7 @@ export class DeapiVoice extends MastraVoice {
     this.listeningApiKey = listeningApiKey;
     this.configuredSpeaker = speaker;
     this.instructions = instructions;
+    this.listeningMode = mode;
     this.baseUrl = (baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.pollIntervalMs = pollIntervalMs ?? 1000;
     this.timeoutMs = timeoutMs ?? 300_000;
@@ -311,13 +442,22 @@ export class DeapiVoice extends MastraVoice {
     return { enabled: true };
   }
 
+  /**
+   * Transcribes audio and returns the text. By default (`async` mode) it submits a job and polls it. In `sync` mode
+   * (constructor `listeningMode` or per call `mode`) it uses `transcribeSync()`, fast transcription for short audio clips.
+   */
   async listen(audioStream: NodeJS.ReadableStream, options?: DeapiListenOptions): Promise<string> {
+    const { mode, timestampLevel, ...listenOptions } = options ?? {};
+    if (checkListeningMode(mode ?? this.listeningMode) === 'sync') {
+      return (await this.transcribeSync(audioStream, { ...listenOptions, timestampLevel })).text;
+    }
+
     const audio = await this.streamToBuffer(audioStream);
-    const { filetype, includeTimestamps, model, ...rest } = options ?? {};
+    const { filetype, includeTimestamps, model, ...rest } = listenOptions;
 
     const form = new FormData();
     form.append('source_file', new Blob([new Uint8Array(audio)]), `audio.${filetype ?? 'mp3'}`);
-    form.append('model', String(model ?? this.listeningModel?.name ?? DEFAULT_LISTENING_MODEL));
+    form.append('model', String(model ?? this.listeningModelFor('async')));
     form.append('include_ts', includeTimestamps ? 'true' : 'false');
     for (const [key, value] of Object.entries(rest)) {
       if (value !== undefined && value !== null) form.append(key, String(value));
@@ -331,6 +471,89 @@ export class DeapiVoice extends MastraVoice {
       throw new Error('deAPI transcription job finished without a transcript.');
     }
     return extractTranscript((await this.download(job.result_url)).toString('utf-8'));
+  }
+
+  /**
+   * Fast transcription for short audio clips: the transcript comes back in the same
+   * HTTP response, with no job to poll. Returns the text with the detected language, the duration, the price and,
+   * with `includeTimestamps`, segment or word timestamps. `listen()` in sync mode returns only the text.
+   *
+   * A 404, or a 422 on `model`, means synchronous transcription is not available for the request: use the default
+   * async `listen()` then, and for longer audio.
+   */
+  async transcribeSync(
+    audio: NodeJS.ReadableStream | Uint8Array,
+    options?: DeapiTranscribeSyncOptions,
+  ): Promise<DeapiSyncTranscription> {
+    const buffer = audio instanceof Uint8Array ? audio : await this.streamToBuffer(audio);
+    const { filetype, model, includeTimestamps, timestampLevel, ...rest } = options ?? {};
+    const modelSlug = String(model ?? this.listeningModelFor('sync'));
+
+    const form = new FormData();
+    form.append('source_file', new Blob([new Uint8Array(buffer)]), `audio.${filetype ?? 'mp3'}`);
+    form.append('model', modelSlug);
+    form.append('include_ts', includeTimestamps ? 'true' : 'false');
+    if (includeTimestamps && timestampLevel) form.append('ts_level', timestampLevel);
+    for (const [key, value] of Object.entries(rest)) {
+      if (value !== undefined && value !== null) form.append(key, String(value));
+    }
+
+    let body: DeapiSyncTranscriptionResponse;
+    try {
+      body = await this.request<DeapiSyncTranscriptionResponse>(this.listeningApiKey, '/audio/transcriptions/sync', {
+        method: 'POST',
+        body: form,
+      });
+    } catch (error) {
+      throw syncError(error, modelSlug);
+    }
+
+    const data = body.data ?? {};
+    if (typeof data.transcription !== 'string') {
+      throw new Error('deAPI synchronous transcription returned no transcript.');
+    }
+    const result: DeapiSyncTranscription = { text: data.transcription.trim() };
+    const language = stringOrUndefined(data.language);
+    const duration = numberOrUndefined(data.duration);
+    const price = numberOrUndefined(data.price);
+    const requestId = stringOrUndefined(data.request_id);
+    if (language !== undefined) result.language = language;
+    if (duration !== undefined) result.duration = duration;
+    if (price !== undefined) result.price = price;
+    if (requestId !== undefined) result.requestId = requestId;
+    if (data.ts_level === 'segment' || data.ts_level === 'word') result.timestampLevel = data.ts_level;
+    if (Array.isArray(data.segments)) result.segments = data.segments as DeapiTranscriptSegment[];
+    return result;
+  }
+
+  /**
+   * Price in USD of a synchronous transcription, from the audio length or the audio itself. Free, nothing is
+   * transcribed. Audio the synchronous endpoint does not take (too long) is rejected with the API's 422 message.
+   */
+  async transcribeSyncPrice(input: DeapiTranscribeSyncPriceInput): Promise<{ price: number }> {
+    const form = new FormData();
+    form.append('model', String(input.model ?? this.listeningModelFor('sync')));
+    if ('audio' in input) {
+      const audio = input.audio instanceof Uint8Array ? input.audio : await this.streamToBuffer(input.audio);
+      form.append('source_file', new Blob([new Uint8Array(audio)]), `audio.${input.filetype ?? 'mp3'}`);
+    } else {
+      form.append('duration_seconds', String(input.durationSeconds));
+    }
+    const body = await this.request<{ data?: { price?: unknown } }>(this.listeningApiKey, '/audio/transcriptions/sync/price', {
+      method: 'POST',
+      body: form,
+    });
+    const price = numberOrUndefined(body.data?.price);
+    if (price === undefined) {
+      throw new Error('deAPI synchronous transcription price request returned no price.');
+    }
+    return { price };
+  }
+
+  /** The constructor's listening model belongs to the constructor's listening mode; the other mode uses its own default. */
+  private listeningModelFor(mode: DeapiListeningMode): string {
+    if (mode === this.listeningMode && this.listeningModel?.name) return this.listeningModel.name;
+    return mode === 'sync' ? DEFAULT_SYNC_LISTENING_MODEL : DEFAULT_LISTENING_MODEL;
   }
 
   /** Finds a model in the catalog. The catalog is cached for 10 minutes per instance. */
@@ -390,12 +613,15 @@ export class DeapiVoice extends MastraVoice {
     const text = await response.text();
     if (!response.ok) {
       let message = text;
+      let errors: Record<string, string[]> | undefined;
       try {
-        message = (JSON.parse(text) as { message?: string }).message ?? text;
+        const parsed = JSON.parse(text) as { message?: string; errors?: Record<string, string[]> | null };
+        message = parsed.message ?? text;
+        errors = parsed.errors ?? undefined;
       } catch {
         // Keep the raw body.
       }
-      throw new Error(`deAPI request ${path} failed with ${response.status}: ${message}`);
+      throw new DeapiError(`deAPI request ${path} failed with ${response.status}: ${message}`, response.status, errors);
     }
     return JSON.parse(text) as T;
   }

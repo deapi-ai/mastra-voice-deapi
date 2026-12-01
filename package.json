@@ -1,7 +1,7 @@
 {
   "name": "@deapi/mastra-voice",
-  "version": "0.1.1",
-  "description": "deAPI voice provider for Mastra: text-to-speech (Kokoro, Chatterbox, Qwen3 TTS) and speech-to-text (Whisper Large V3)",
+  "version": "0.2.0",
+  "description": "deAPI voice provider for Mastra: text-to-speech (Kokoro, Chatterbox, Qwen3 TTS) and speech-to-text (Whisper Large V3, plus fast transcription for short audio clips)",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -21,6 +21,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:examples": "tsc -p tsconfig.examples.json",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage --coverage.include=src",
     "prepublishOnly": "npm run build && npm test"
@@ -37,6 +38,9 @@
     "deapi",
     "kokoro",
     "whisper",
+    "transcription",
+    "fast-transcription",
+    "voice-agent",
     "ai"
   ],
   "license": "MIT",
@@ -56,6 +60,7 @@
     "node": ">=22.13.0"
   },
   "devDependencies": {
+    "@deapi/ai-sdk-provider": "^0.4.0",
     "@mastra/core": "^1.84.0",
     "@types/node": "^22.20.5",
     "@vitest/coverage-v8": "^3.2.7",

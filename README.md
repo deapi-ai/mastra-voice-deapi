@@ -3,7 +3,7 @@
 [deAPI](https://deapi.ai) voice provider for [Mastra](https://mastra.ai). It adds text-to-speech and speech-to-text on open-source models:
 
 - **Speak (TTS):** Kokoro (41 voices: US and UK English, Spanish, French, Italian, Brazilian Portuguese, Hindi), Chatterbox (23 languages), Qwen3 TTS (10 languages)
-- **Listen (STT):** Whisper Large V3 (CTranslate2)
+- **Listen (STT):** Whisper Large V3 (CTranslate2), plus [synchronous transcription](#synchronous-transcription-for-voice-agents) of short clips for voice agents
 
 ## Installation
 
@@ -77,6 +77,57 @@ await voice.speak('Welcome back!', {
 
 Without a description the call fails before any job is submitted.
 
+### Synchronous transcription (for voice agents)
+
+By default `listen()` submits a transcription job and polls it, which works for audio of any length. For voice agents (short utterances, commands, voice notes) you usually want the text right away: set `listeningMode: 'sync'` and `listen()` sends the clip in one request and gets the transcript in the response, with no job to poll. The model detects the language.
+
+```typescript
+const voice = new DeapiVoice({ listeningMode: 'sync' }); // uses FluidSpeechPro
+
+const text = await voice.listen(createReadStream('command.webm'), { filetype: 'webm' });
+
+// or keep async as the default and switch per call
+const defaultVoice = new DeapiVoice();
+const note = await defaultVoice.listen(createReadStream('note.m4a'), { mode: 'sync', filetype: 'm4a' });
+```
+
+Sync is fast transcription for **short audio clips**: the current length and size limits are in the [deAPI docs](https://docs.deapi.ai), and a clip over them gets the API's message with a hint to use async. It takes AAC, MP3, MP4/M4A, OGG, WAV, WebM and FLAC, so browser recordings work. Use the default async mode for longer audio.
+
+`listen()` returns only the text, as every Mastra voice provider does. For the detected language, duration, price and timestamps call `transcribeSync()`, which accepts a stream or a `Buffer`/`Uint8Array`:
+
+```typescript
+const result = await voice.transcribeSync(audioBuffer, { filetype: 'wav', includeTimestamps: true, timestampLevel: 'word' });
+// {
+//   text: 'Turn on the lights.', language: 'en', duration: 1.6, price: ..., requestId: '...',
+//   timestampLevel: 'word',
+//   segments: [{ start: 0, end: 1.5, text: 'Turn on the lights.', words: [{ word: 'Turn', start: 0, end: 0.2 }, ...] }],
+// }
+```
+
+To check the price before transcribing (free, nothing is transcribed), pass the length in seconds or the audio itself:
+
+```typescript
+const { price } = await voice.transcribeSyncPrice({ durationSeconds: 12 });
+const { price: clipPrice } = await voice.transcribeSyncPrice({ audio: audioBuffer, filetype: 'wav' });
+```
+
+If synchronous transcription is not available for a request (a 404, or a 422 on `model`) or the audio is over the sync limit, the call throws a `DeapiError` (with `status` and the API's `errors`) that says to use `mode: 'async'`:
+
+```typescript
+import { DeapiError } from '@deapi/mastra-voice';
+
+let text: string;
+try {
+  text = await voice.listen(audio, { mode: 'sync' });
+} catch (error) {
+  if (error instanceof DeapiError && (error.status === 404 || error.status === 422)) {
+    text = await voice.listen(audioAgain, { mode: 'async' }); // a stream can be read once: pass a new one
+  } else {
+    throw error;
+  }
+}
+```
+
 ### With an agent
 
 ```typescript
@@ -113,6 +164,42 @@ const voice = new CompositeVoice({
 const agent = new Agent({ id: 'assistant', name: 'Assistant', instructions: 'You are helpful.', model: 'openai/gpt-4o-mini', voice });
 ```
 
+### Voice agent with deAPI LLMs
+
+One deAPI key covers the whole voice loop: fast transcription of the spoken question, an answer from a deAPI chat model, and the spoken reply. Chat models (for example `seed-2.0-mini`, `qwen3.8-flash`, `deepseek-v4.1-flash`) are served by deAPI's OpenAI-compatible API and plug into a Mastra `Agent` through [`@deapi/ai-sdk-provider`](https://www.npmjs.com/package/@deapi/ai-sdk-provider):
+
+```bash
+npm install @deapi/mastra-voice @deapi/ai-sdk-provider @mastra/core
+```
+
+```typescript
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createDeAPI } from '@deapi/ai-sdk-provider';
+import { DeapiVoice } from '@deapi/mastra-voice';
+import { Agent } from '@mastra/core/agent';
+
+const deapi = createDeAPI(); // reads DEAPI_API_KEY
+const voice = new DeapiVoice({ listeningMode: 'sync', speaker: 'af_nova' });
+
+const agent = new Agent({
+  id: 'voice-assistant',
+  name: 'Voice assistant',
+  instructions: 'You are a voice assistant. Answer in English, in one or two short sentences, as plain spoken text without markdown.',
+  model: deapi('seed-2.0-mini'),
+  voice,
+});
+
+const question = await voice.listen(createReadStream('question.webm'), { filetype: 'webm' }); // 1. listen
+const answer = await agent.generate(question, {                                              // 2. think
+  modelSettings: { maxOutputTokens: 300 },
+  providerOptions: { deapi: { reasoningEffort: 'none' } }, // reasoning off: a faster, cheaper spoken answer
+});
+await pipeline(await voice.speak(answer.text), createWriteStream('answer.mp3'));             // 3. speak
+```
+
+The full script is in [`examples/voice-agent.ts`](examples/voice-agent.ts). It also prints the detected language from `transcribeSync()`. Run it from a clone with `npm install && npm run build && node examples/voice-agent.ts question.webm` (Node.js 22.18 or newer runs TypeScript directly; on older 22.x add `--experimental-strip-types`). `@deapi/ai-sdk-provider` 0.4 is built for AI SDK 7, which recent `@mastra/core` 1.x releases accept; the example is type-checked against the `@mastra/core` version in this repo's lockfile.
+
 ## Options
 
 ### Constructor
@@ -121,8 +208,9 @@ const agent = new Agent({ id: 'assistant', name: 'Assistant', instructions: 'You
 | --- | --- | --- |
 | `speechModel.name` | `Kokoro` | `Kokoro`, `Chatterbox`, `Qwen3_TTS_12Hz_1_7B_CustomVoice`, `Qwen3_TTS_12Hz_1_7B_VoiceDesign` or any TTS model slug from `GET /models` |
 | `speechModel.apiKey` | `DEAPI_API_KEY` | API key for speech |
-| `listeningModel.name` | `WhisperLargeV3Ct2` | Transcription model |
+| `listeningModel.name` | `WhisperLargeV3Ct2` (async), `FluidSpeechPro` (sync) | Transcription model for `listeningMode` |
 | `listeningModel.apiKey` | `DEAPI_API_KEY` | API key for transcription |
+| `listeningMode` | `async` | `async` (job, any length) or `sync` (one request, fast transcription for short audio clips) |
 | `speaker` | model default (`af_alloy` for Kokoro) | Default voice ID for the configured speech model |
 | `instructions` | none | Voice description (Qwen3 VoiceDesign, required there) or style instruction (Qwen3 CustomVoice) |
 | `pollIntervalMs` | `1000` | How often to check job status |
@@ -135,11 +223,19 @@ const agent = new Agent({ id: 'assistant', name: 'Assistant', instructions: 'You
 
 ### `listen(audio, options)`
 
-`filetype` (default `mp3`), `includeTimestamps` (default `false`), `model`.
+`filetype` (default `mp3`), `includeTimestamps` (default `false`), `model`, `mode` (`async` or `sync`, default from the constructor), `timestampLevel` (`segment` or `word`, sync only). Any other field is passed to the transcription endpoint.
+
+### `transcribeSync(audio, options)`
+
+`filetype` (default `mp3`), `model` (default `FluidSpeechPro`, or `listeningModel.name` when `listeningMode` is `sync`), `includeTimestamps` (default `false`), `timestampLevel` (`segment` by default, or `word`). Returns `{ text, language, duration, price, requestId, timestampLevel?, segments? }`. Any other field is passed to `POST /audio/transcriptions/sync`.
+
+### `transcribeSyncPrice(input)`
+
+`{ durationSeconds }` or `{ audio, filetype? }`, plus optional `model`. Returns `{ price }` in USD from `POST /audio/transcriptions/sync/price`. A length the synchronous endpoint does not take is rejected with the API's 422 message.
 
 ## How it works
 
-deAPI runs jobs asynchronously. `speak` and `listen` submit a job, poll `GET /jobs/{id}` until it is done, then download the result. Pricing is per job, see [deapi.ai/pricing](https://deapi.ai/pricing).
+deAPI runs jobs asynchronously. `speak` and `listen` submit a job, poll `GET /jobs/{id}` until it is done, then download the result. In sync mode `listen` (and `transcribeSync`) make a single request to `POST /audio/transcriptions/sync` instead. Pricing is per job (per second of audio for synchronous transcription), see [deapi.ai/pricing](https://deapi.ai/pricing).
 
 ## Development
 
@@ -148,6 +244,7 @@ npm install
 npm test                          # unit tests (mocked)
 npm run test:coverage             # unit tests with coverage
 DEAPI_API_KEY=... npm test        # also runs the live round-trip test
+npm run typecheck:examples        # type-checks examples/ against src/
 npm run build
 ```
 

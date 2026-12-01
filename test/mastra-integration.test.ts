@@ -56,4 +56,16 @@ describe('Mastra integration', () => {
     expect(await composite.listen(Readable.from([Buffer.from('audio')]))).toBe('hello');
     expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toContain('/api/v2/audio/transcriptions');
   });
+
+  it('listens synchronously as the input of a CompositeVoice', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      Response.json({ data: { transcription: 'turn on the lights', duration: 1.2, language: 'en' } }),
+    );
+    const input = new DeapiVoice({ speechModel: { apiKey: 'k' }, listeningModel: { apiKey: 'k' }, listeningMode: 'sync', fetch: fetchMock });
+    const composite = new CompositeVoice({ input });
+
+    const { Readable } = await import('node:stream');
+    expect(await composite.listen(Readable.from([Buffer.from('audio')]), { filetype: 'webm' })).toBe('turn on the lights');
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/api/v2/audio/transcriptions/sync']);
+  });
 });

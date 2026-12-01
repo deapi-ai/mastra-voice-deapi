@@ -2,7 +2,7 @@ import { Readable } from 'node:stream';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { DeapiVoice } from '../src/index.js';
+import { DeapiError, DeapiVoice } from '../src/index.js';
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -375,6 +375,220 @@ describe('DeapiVoice other paths', () => {
     } finally {
       if (previous !== undefined) process.env.DEAPI_API_KEY = previous;
     }
+  });
+});
+
+// Shape of POST /audio/transcriptions/sync with include_ts=true and ts_level=word.
+const SYNC_RESPONSE = {
+  data: {
+    request_id: 'req-sync',
+    transcription: ' Good morning. This is a short test. ',
+    duration: 2.4,
+    language: 'en',
+    price: 0.001,
+    ts_level: 'word',
+    segments: [
+      {
+        start: 0,
+        end: 2.2,
+        text: 'Good morning. This is a short test.',
+        words: [
+          { word: 'Good', start: 0, end: 0.3 },
+          { word: 'morning.', start: 0.3, end: 0.8 },
+        ],
+      },
+    ],
+  },
+};
+
+function syncFetch(response: Response = jsonResponse(SYNC_RESPONSE)) {
+  return vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => response);
+}
+
+function sentForm(fetchMock: ReturnType<typeof syncFetch>) {
+  return fetchMock.mock.calls[0][1]?.body as FormData;
+}
+
+describe('DeapiVoice sync transcription', () => {
+  it('listen keeps async mode by default', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { request_id: 'r' } }))
+      .mockResolvedValueOnce(jsonResponse({ data: { status: 'done', result: 'async text' } }));
+    const voice = voiceWith(fetchMock as never);
+
+    expect(await voice.listen(Readable.from(['a']))).toBe('async text');
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.deapi.ai/api/v2/audio/transcriptions');
+    expect(voice['listeningModel']?.name).toBe('WhisperLargeV3Ct2');
+  });
+
+  it('listeningMode sync sends one multipart request and returns the text', async () => {
+    const fetchMock = syncFetch();
+    const voice = voiceWith(fetchMock, { listeningMode: 'sync' });
+    const text = await voice.listen(Readable.from([Buffer.from('fake-audio')]), { filetype: 'webm' });
+
+    expect(text).toBe('Good morning. This is a short test.');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://api.deapi.ai/api/v2/audio/transcriptions/sync');
+    expect(init?.method).toBe('POST');
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.Accept).toBe('application/json');
+    expect(headers.Authorization).toBe('Bearer k');
+    const form = sentForm(fetchMock);
+    expect(form.get('model')).toBe('FluidSpeechPro');
+    expect(form.get('include_ts')).toBe('false');
+    expect(form.has('ts_level')).toBe(false);
+    const file = form.get('source_file') as File;
+    expect(file.name).toBe('audio.webm');
+    expect(Buffer.from(await file.arrayBuffer()).toString()).toBe('fake-audio');
+    expect(voice['listeningModel']?.name).toBe('FluidSpeechPro');
+  });
+
+  it('mode sync per call switches one call and leaves the async model alone', async () => {
+    const fetchMock = syncFetch();
+    const voice = voiceWith(fetchMock, { listeningModel: { name: 'WhisperLargeV3Ct2', apiKey: 'k' } });
+    await voice.listen(Readable.from(['a']), { mode: 'sync', includeTimestamps: true, timestampLevel: 'segment' });
+
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.deapi.ai/api/v2/audio/transcriptions/sync');
+    const form = sentForm(fetchMock);
+    expect(form.get('model')).toBe('FluidSpeechPro');
+    expect(form.get('include_ts')).toBe('true');
+    expect(form.get('ts_level')).toBe('segment');
+    expect(form.has('mode')).toBe(false);
+    expect(form.has('timestampLevel')).toBe(false);
+  });
+
+  it('mode async per call overrides a sync instance and uses the async default model', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ data: { request_id: 'r' } }))
+      .mockResolvedValueOnce(jsonResponse({ data: { status: 'done', result: 'long audio text' } }));
+    const voice = voiceWith(fetchMock as never, { listeningMode: 'sync' });
+
+    expect(await voice.listen(Readable.from(['a']), { mode: 'async', timestampLevel: 'word' })).toBe('long audio text');
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.deapi.ai/api/v2/audio/transcriptions');
+    const form = fetchMock.mock.calls[0][1].body as FormData;
+    expect(form.get('model')).toBe('WhisperLargeV3Ct2');
+    expect(form.has('timestampLevel')).toBe(false);
+    expect(form.has('mode')).toBe(false);
+  });
+
+  it('uses the configured listening model in sync mode and per-call model overrides', async () => {
+    const fetchMock = syncFetch();
+    const voice = voiceWith(fetchMock, { listeningMode: 'sync', listeningModel: { name: 'OtherSyncModel', apiKey: 'k' } });
+    await voice.listen(Readable.from(['a']));
+    expect(sentForm(fetchMock).get('model')).toBe('OtherSyncModel');
+
+    const fetchMock2 = syncFetch();
+    await voiceWith(fetchMock2, { listeningMode: 'sync' }).listen(Readable.from(['a']), { model: 'PerCallModel', extra: 1 });
+    expect(sentForm(fetchMock2).get('model')).toBe('PerCallModel');
+    expect(sentForm(fetchMock2).get('extra')).toBe('1');
+  });
+
+  it('transcribeSync returns language, duration, price and word timestamps', async () => {
+    const fetchMock = syncFetch();
+    const voice = voiceWith(fetchMock);
+    const result = await voice.transcribeSync(Buffer.from('fake-audio'), { includeTimestamps: true, timestampLevel: 'word' });
+
+    expect(result).toEqual({
+      text: 'Good morning. This is a short test.',
+      language: 'en',
+      duration: 2.4,
+      price: 0.001,
+      requestId: 'req-sync',
+      timestampLevel: 'word',
+      segments: SYNC_RESPONSE.data.segments,
+    });
+    expect(sentForm(fetchMock).get('ts_level')).toBe('word');
+    expect(sentForm(fetchMock).get('model')).toBe('FluidSpeechPro');
+  });
+
+  it('transcribeSync accepts a stream and returns only the text fields without timestamps', async () => {
+    const fetchMock = syncFetch(jsonResponse({ data: { transcription: 'Hi.', duration: 1.1, language: 'en', price: 0.0005 } }));
+    const result = await voiceWith(fetchMock).transcribeSync(Readable.from(['a']), { timestampLevel: 'word' });
+    expect(result).toEqual({ text: 'Hi.', duration: 1.1, language: 'en', price: 0.0005 });
+    expect(sentForm(fetchMock).has('ts_level')).toBe(false);
+  });
+
+  it('explains a 404 with a hint to switch to async', async () => {
+    const fetchMock = syncFetch(jsonResponse({ message: 'Not Found' }, 404));
+    const error = await voiceWith(fetchMock, { listeningMode: 'sync' })
+      .listen(Readable.from(['a']))
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(DeapiError);
+    expect((error as DeapiError).status).toBe(404);
+    expect((error as Error).message).toMatch(/not available for this request \(HTTP 404\).*mode: 'async'/);
+    expect((error as Error).cause).toBeInstanceOf(DeapiError);
+  });
+
+  it('explains a 422 on model with a hint to switch to async', async () => {
+    const fetchMock = syncFetch(
+      jsonResponse(
+        { message: 'This model is not available on your plan.', errors: { model: ['This model is not available on your plan.'] } },
+        422,
+      ),
+    );
+    const error = (await voiceWith(fetchMock)
+      .transcribeSync(Buffer.from('a'))
+      .catch((e: unknown) => e)) as DeapiError;
+    expect(error.status).toBe(422);
+    expect(error.errors).toEqual({ model: ['This model is not available on your plan.'] });
+    expect(error.message).toMatch(/model "FluidSpeechPro" is not available for this request \(HTTP 422 on `model`\): This model is not available on your plan\..*mode: 'async'/);
+  });
+
+  it('explains audio that is too long with a hint to use async', async () => {
+    const tooLong = 'The audio is 66.0 s long; synchronous transcription takes up to 60 s.';
+    const fetchMock = syncFetch(jsonResponse({ message: tooLong, errors: { source_file: [tooLong] } }, 422));
+    await expect(voiceWith(fetchMock, { listeningMode: 'sync' }).listen(Readable.from(['a']))).rejects.toThrow(
+      /short audio clips\): The audio is 66\.0 s long; synchronous transcription takes up to 60 s\. For longer audio, use listen\(\) with mode: 'async'/,
+    );
+  });
+
+  it('keeps other errors as they are', async () => {
+    const balance = syncFetch(jsonResponse({ message: 'Not enough balance.', errors: { balance: ['Not enough balance.'] } }, 422));
+    await expect(voiceWith(balance).transcribeSync(Buffer.from('a'))).rejects.toThrow(
+      'deAPI request /audio/transcriptions/sync failed with 422: Not enough balance.',
+    );
+
+    const limited = syncFetch(new Response('Too Many Requests', { status: 429 }));
+    await expect(voiceWith(limited).transcribeSync(Buffer.from('a'))).rejects.toThrow('429: Too Many Requests');
+
+    const network = vi.fn().mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(voiceWith(network as never).transcribeSync(Buffer.from('a'))).rejects.toThrow('fetch failed');
+  });
+
+  it('transcribeSyncPrice sends the duration or the audio and returns the price', async () => {
+    const byDuration = syncFetch(jsonResponse({ data: { price: 0.024 } }));
+    expect(await voiceWith(byDuration).transcribeSyncPrice({ durationSeconds: 12.5 })).toEqual({ price: 0.024 });
+    expect(byDuration.mock.calls[0][0]).toBe('https://api.deapi.ai/api/v2/audio/transcriptions/sync/price');
+    expect(sentForm(byDuration).get('model')).toBe('FluidSpeechPro');
+    expect(sentForm(byDuration).get('duration_seconds')).toBe('12.5');
+    expect(sentForm(byDuration).has('source_file')).toBe(false);
+
+    const byAudio = syncFetch(jsonResponse({ data: { price: 0.002 } }));
+    await voiceWith(byAudio).transcribeSyncPrice({ audio: Readable.from(['fake-audio']), filetype: 'wav', model: 'OtherSyncModel' });
+    const form = sentForm(byAudio);
+    expect(form.get('model')).toBe('OtherSyncModel');
+    expect((form.get('source_file') as File).name).toBe('audio.wav');
+    expect(form.has('duration_seconds')).toBe(false);
+  });
+
+  it('transcribeSyncPrice passes API errors through and fails without a price', async () => {
+    const tooLong = 'The duration seconds field must not be greater than the limit.';
+    const rejected = syncFetch(jsonResponse({ message: tooLong, errors: { duration_seconds: [tooLong] } }, 422));
+    await expect(voiceWith(rejected).transcribeSyncPrice({ durationSeconds: 600 })).rejects.toThrow(`422: ${tooLong}`);
+
+    const noPrice = syncFetch(jsonResponse({ data: {} }));
+    await expect(voiceWith(noPrice).transcribeSyncPrice({ audio: Buffer.from('a') })).rejects.toThrow(/returned no price/);
+  });
+
+  it('fails on a response without a transcript and on an unknown mode', async () => {
+    const empty = syncFetch(jsonResponse({ data: {} }));
+    await expect(voiceWith(empty).transcribeSync(Buffer.from('a'))).rejects.toThrow(/returned no transcript/);
+
+    expect(() => voiceWith(syncFetch(), { listeningMode: 'realtime' })).toThrow(/Unknown listening mode "realtime"/);
+    await expect(voiceWith(syncFetch()).listen(Readable.from(['a']), { mode: 'stream' as never })).rejects.toThrow(/Unknown listening mode/);
   });
 });
 
